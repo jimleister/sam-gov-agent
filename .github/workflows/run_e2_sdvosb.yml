@@ -2,7 +2,7 @@ name: SAM.gov - Weston + E2 / SDVOSB
 
 on:
   schedule:
-    - cron: '17 8 * * *'
+    - cron: '17 8 * * 1-5'  # weekdays; federal holidays skipped by the business-day gate
       timezone: America/New_York
   workflow_dispatch:
     inputs:
@@ -104,8 +104,16 @@ jobs:
           cache: pip
       - name: Install existing dependencies
         run: python -m pip install -r requirements.txt
+      - name: Business-day gate (scheduled runs skip weekends and federal holidays)
+        id: gate
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            python script_e2_sdvosb.py --business-day-check
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Restore independent E2 watchlist
-        if: inputs.demo != true
+        if: steps.gate.outputs.run == 'true' && inputs.demo != true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -119,6 +127,7 @@ jobs:
             echo "No previous E2 watchlist artifact; starting first live scan."
           fi
       - name: Draft and optionally send report
+        if: steps.gate.outputs.run == 'true'
         env:
           SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
           SEND_EMAIL: ${{ (github.event_name == 'schedule' || inputs.send_email) && !inputs.demo && '1' || '0' }}
@@ -126,9 +135,10 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           FROM_EMAIL: ${{ secrets.FROM_EMAIL }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          REPORT_TO: ${{ secrets.E2_REPORT_TO }}
         run: python script_e2_sdvosb.py ${{ inputs.demo && '--demo' || '' }}
       - name: Upload report and diagnostic files
-        if: always()
+        if: always() && steps.gate.outputs.run == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: sam-results-e2-sdvosb-${{ github.run_number }}-${{ github.run_attempt }}
@@ -136,7 +146,7 @@ jobs:
           if-no-files-found: warn
           path: e2_sdvosb_output/
       - name: Persist successful watchlist
-        if: success() && inputs.demo != true
+        if: success() && steps.gate.outputs.run == 'true' && inputs.demo != true
         uses: actions/upload-artifact@v4
         with:
           name: e2-sdvosb-opportunity-state

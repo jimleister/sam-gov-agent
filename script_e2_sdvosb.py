@@ -772,13 +772,66 @@ def email_report(paths: list[Path], cfg: dict, now: datetime, send: bool, demo: 
         raise RuntimeError("SMTP refused one or more recipients; state not advanced")
 
 
+def _nth_weekday(year: int, month: int, weekday: int, n: int):
+    from datetime import date
+    d = date(year, month, 1)
+    d += timedelta(days=(weekday - d.weekday()) % 7)
+    return d + timedelta(weeks=n - 1)
+
+
+def _last_weekday(year: int, month: int, weekday: int):
+    from datetime import date
+    d = date(year, month + 1, 1) - timedelta(days=1)
+    return d - timedelta(days=(d.weekday() - weekday) % 7)
+
+
+def federal_holidays(year: int) -> dict:
+    """Observed U.S. federal holidays (5 U.S.C. 6103): Saturday -> Friday, Sunday -> Monday."""
+    from datetime import date
+    def observed(d):
+        return d - timedelta(days=1) if d.weekday() == 5 else d + timedelta(days=1) if d.weekday() == 6 else d
+    fixed = {"New Year's Day": (1, 1), "Juneteenth": (6, 19), "Independence Day": (7, 4),
+             "Veterans Day": (11, 11), "Christmas Day": (12, 25)}
+    out = {}
+    for y in (year, year + 1):  # Jan 1 on a Saturday is observed Dec 31 of the prior year
+        for name, (m, d) in fixed.items():
+            obs = observed(date(y, m, d))
+            if obs.year == year:
+                out[obs] = name
+    out[_nth_weekday(year, 1, 0, 3)] = "Martin Luther King Jr. Day"
+    out[_nth_weekday(year, 2, 0, 3)] = "Washington's Birthday"
+    out[_last_weekday(year, 5, 0)] = "Memorial Day"
+    out[_nth_weekday(year, 9, 0, 1)] = "Labor Day"
+    out[_nth_weekday(year, 10, 0, 2)] = "Columbus Day"
+    out[_nth_weekday(year, 11, 3, 4)] = "Thanksgiving Day"
+    return out
+
+
+def business_day(day) -> tuple[bool, str]:
+    if day.weekday() >= 5:
+        return False, "weekend"
+    name = federal_holidays(day.year).get(day)
+    return (False, name) if name else (True, "business day")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--config", type=Path, default=ROOT / "e2_sdvosb_config.json")
     parser.add_argument("--output", type=Path, default=ROOT / "e2_sdvosb_output")
     parser.add_argument("--state", type=Path, default=ROOT / "e2_sdvosb_state.json")
+    parser.add_argument("--business-day-check", action="store_true",
+                        help="Print whether today (ET) is a business day and write run=true/false to GITHUB_OUTPUT")
     args = parser.parse_args(argv)
+    if args.business_day_check:
+        today = (datetime.fromisoformat(os.environ["RUN_DATE"]) if os.getenv("RUN_DATE")
+                 else datetime.now(EASTERN)).date()
+        ok, why_ = business_day(today)
+        print(f"{today.isoformat()}: {why_} -> {'run' if ok else 'skip'}")
+        if os.getenv("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                f.write(f"run={'true' if ok else 'false'}\n")
+        return 0
     cfg = {**DEFAULTS, **(json.loads(args.config.read_text()) if args.config.exists() else {})}
     now, started = datetime.now(UTC), time.monotonic()
     client, success = None, False

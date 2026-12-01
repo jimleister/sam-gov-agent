@@ -433,3 +433,29 @@ class ReportFormatTests(unittest.TestCase):
             self.assertNotIn("WARNING", text)
             self.assertIn("High Priority / Top Opportunities", paths[1].read_text())
             self.assertTrue(any(p.suffix == ".xlsx" for p in paths))
+
+
+class BusinessDayTests(unittest.TestCase):
+    def test_weekends_skip(self):
+        from datetime import date
+        self.assertFalse(s.business_day(date(2026, 12, 5))[0])
+        self.assertFalse(s.business_day(date(2026, 12, 6))[0])
+        self.assertTrue(s.business_day(date(2026, 12, 1))[0])
+
+    def test_federal_holidays_2026_2027(self):
+        from datetime import date
+        expected = [date(2026, 11, 26), date(2026, 12, 25), date(2027, 1, 1), date(2027, 1, 18),
+                    date(2027, 2, 15), date(2027, 5, 31), date(2027, 6, 18), date(2027, 7, 5),
+                    date(2027, 9, 6), date(2027, 10, 11), date(2027, 11, 11), date(2027, 11, 25),
+                    date(2027, 12, 24), date(2027, 12, 31)]
+        for d in expected:
+            with self.subTest(d=d):
+                self.assertFalse(s.business_day(d)[0])
+        self.assertTrue(s.business_day(date(2027, 7, 6))[0])
+
+    def test_gate_writes_github_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "out"
+            with patch.dict(os.environ, {"RUN_DATE": "2026-12-25", "GITHUB_OUTPUT": str(out)}):
+                self.assertEqual(s.main(["--business-day-check"]), 0)
+            self.assertIn("run=false", out.read_text())
