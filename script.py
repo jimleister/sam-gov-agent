@@ -49,7 +49,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Tuple, Optional
 
 import requests
-from sam_common import add_refresh_warning, retain_unavailable_notice
+from sam_common import location_label, place_of_performance, states_in_text, add_refresh_warning, retain_unavailable_notice
 from sam_common import (deadline_urgency_flag, sam_search_with_retry, write_runtime_metrics,
                         load_opportunity_state, save_opportunity_state,
                         refresh_saved_opportunities, response_deadline_open,
@@ -530,7 +530,9 @@ class Opportunity:
     naicsCodes: List[str] = field(default_factory=list)
     classificationCode: Optional[str] = None
     active: Optional[str] = None
-    office_state: Optional[str] = None
+    office_state: Optional[str] = None            # contracting office, not where the work is
+    pop_states: List[str] = field(default_factory=list)
+    pop_label: str = ""
     description_url: Optional[str] = None
     resourceLinks: List[str] = field(default_factory=list)
     typeOfSetAside: Optional[str] = None          # structured set-aside code (e.g. SDVOSBC)
@@ -617,6 +619,7 @@ def normalize(item: Dict[str, Any]) -> Opportunity:
         classificationCode=item.get("classificationCode"),
         active=item.get("active"),
         office_state=office.get("state"),
+        **place_of_performance(item),
         description_url=item.get("description"),
         resourceLinks=item.get("resourceLinks") or [],
         typeOfSetAside=item.get("typeOfSetAside"),
@@ -670,9 +673,10 @@ def add_structural_reasons(opp: Opportunity) -> None:
                 opp.why_matched.append(f"Org:{name}({code})")
                 break
 
-    # Office state weak signal
-    if opp.office_state and opp.office_state.upper() in set(POP_STATES):
-        opp.why_matched.append(f"OfficeState:{opp.office_state.upper()}")
+    # Place of performance (never the contracting office)
+    for state in opp.pop_states:
+        if state in set(POP_STATES):
+            opp.why_matched.append(f"POP-state:{state}")
 
 
 # -----------------------------
@@ -717,36 +721,32 @@ def home_region_boost(opp: Opportunity) -> Tuple[float, Optional[str]]:
 
     In-region states get a tiered boost (NC peak). Out-of-region states get a flat
     penalty so distant work doesn't crowd the top results. OCONUS/territory place-of-
-    performance is left unpenalized (expeditionary scope). When there's no concrete
-    office state, fall back to text signals for a boost only — ambiguous text is never
+    performance is left unpenalized (expeditionary scope). When no place of
+    performance is given, fall back to text signals for a boost only — ambiguous text is never
     penalized, to avoid burying national/multi-state notices that lack a clean state field.
     """
-    state = opp.office_state.strip().upper() if opp.office_state else None
-
-    if state:
-        # Concrete office state: tier boost if in-region, penalty if out-of-region.
+    best: Optional[Tuple[float, str]] = None
+    for state in opp.pop_states:
         for boost, states in HOME_REGION_TIERS.items():
-            if state in states:
-                return boost, state
-        if state not in NO_PENALTY_STATES:
-            return OUT_OF_REGION_PENALTY, state
-        return 0.0, state
+            if state in states and (best is None or boost > best[0]):
+                best = (boost, state)
+    if best:
+        return best
+    if opp.pop_states:
+        if any(s in NO_PENALTY_STATES for s in opp.pop_states):
+            return 0.0, opp.pop_states[0]
+        return OUT_OF_REGION_PENALTY, opp.pop_states[0]
+    if opp.pop_label:
+        return 0.0, None  # overseas work
 
-    # No office state: text-signal boost only (never penalize on ambiguity).
-    blob = " ".join([
-        opp.title or "",
-        opp.description_text or "",
-        " ".join(opp.why_matched or []),
-    ]).upper()
-    best_boost = 0.0
-    best_state: Optional[str] = None
-    for boost, states in HOME_REGION_TIERS.items():
-        for st in states:
-            if f" {st} " in f" {blob} " or f" {st}," in blob:
-                if boost > best_boost:
-                    best_boost = boost
-                    best_state = st
-    return best_boost, best_state
+    # Place of performance missing: use states named in the text, for a boost only.
+    # The contracting office state is deliberately ignored.
+    named = states_in_text(f"{opp.title}\n{opp.description_text}", IN_REGION_STATES)
+    for boost, states in sorted(HOME_REGION_TIERS.items(), reverse=True):
+        for state in sorted(states):
+            if state in named:
+                return boost, state
+    return 0.0, None
 
 
 def classify_setaside(opp: Opportunity) -> Optional[str]:
@@ -804,7 +804,8 @@ def estimate_ratings(opp: Opportunity) -> None:
     setaside_score, setaside_evidence = _setaside_score(text)
 
     country_hits = _hits(text, [c.lower() for c in POP_COUNTRIES])
-    state_hits = _hits(text, [s.lower() for s in POP_STATES])
+    state_hits = states_in_text(f"{opp.title}\n{opp.description_text}", POP_STATES)
+    pop_hits = [s for s in opp.pop_states if s in set(POP_STATES)]
     remote_hits = _hits(text, LOGISTICS_TERMS)
     negative_hits = _hits(text, NEGATIVE_FIT_TERMS)
 
@@ -814,10 +815,10 @@ def estimate_ratings(opp: Opportunity) -> None:
     if country_hits:
         geo_fit += 12
         geo_evidence.append("Target country/region signal: " + ", ".join(country_hits[:5]))
-    if opp.office_state and opp.office_state.upper() in set(POP_STATES):
+    if pop_hits:
         geo_fit += 6
-        geo_evidence.append(f"Target office/place state signal: {opp.office_state.upper()}")
-    elif state_hits:
+        geo_evidence.append("Place of performance in target state: " + ", ".join(pop_hits))
+    elif state_hits and not opp.pop_label:
         geo_fit += 4
         geo_evidence.append("Target state text signal: " + ", ".join(state_hits[:5]))
     if remote_hits:
@@ -963,18 +964,7 @@ def get_setaside_label(opp: Opportunity) -> str:
 
 
 def get_location_label(opp: Opportunity) -> str:
-    """Return a compact location label from office_state plus country/geography signals."""
-    pieces = []
-    if opp.office_state:
-        pieces.append(opp.office_state)
-    why = " | ".join(opp.why_matched or [])
-    country_hits = []
-    for country in POP_COUNTRIES:
-        if country.lower() in why.lower():
-            country_hits.append(country)
-    if country_hits:
-        pieces.extend(country_hits[:3])
-    return ", ".join(dict.fromkeys(pieces)) if pieces else "Not specified"
+    return location_label(opp)
 
 
 def get_match_summary(opp: Opportunity, max_items: int = 4) -> str:
@@ -1022,7 +1012,7 @@ def build_email(top: List[Opportunity], shortlist: List[Opportunity], as_of: dt.
         lines.append(f"{i}) {deadline_urgency_flag(opp.responseDeadLine, as_of)} {opp.title}".replace(")  ", ") "))
         lines.append(f"   - Score: {opp.score:.1f} | Feasibility: {opp.feasibility:.2f}")
         lines.append(f"   - Agency/Office: {opp.fullParentPathName or '—'}")
-        lines.append(f"   - Location: {get_location_label(opp)}")
+        lines.append(f"   - Place of performance: {get_location_label(opp)}")
         lines.append(f"   - Set-aside: {get_setaside_label(opp)}")
         lines.append(f"   - Posted: {opp.postedDate or '—'} | Due: {opp.responseDeadLine or '—'}")
         lines.append(f"   - NAICS: {', '.join(opp.naicsCodes) if opp.naicsCodes else '—'} | PSC: {opp.classificationCode or '—'}")
@@ -1066,6 +1056,7 @@ def opp_to_row(opp: Opportunity, rank_group: str = "") -> Dict[str, Any]:
         "agency_office": opp.fullParentPathName,
         "naics": ", ".join(opp.naicsCodes or []),
         "psc": opp.classificationCode or "",
+        "place_of_performance": opp.pop_label or "Not stated",
         "office_state": opp.office_state or "",
         "keyword_hits": ", ".join(opp.keyword_hits[:12]),
         "why_matched": "; ".join(dict.fromkeys(opp.why_matched)),
@@ -1215,7 +1206,7 @@ def build_html_email(top: List[Opportunity], shortlist: List[Opportunity], as_of
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">#</th>
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Opportunity</th>
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Agency / Office</th>
-            <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Location</th>
+            <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Place of performance</th>
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Set-aside</th>
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Due</th>
             <th style="text-align:right;padding:8px;border-bottom:2px solid #ccc;">Score</th>
@@ -1304,9 +1295,9 @@ def run(as_of: Optional[dt.datetime] = None) -> int:
     # Jobs: structured filters only (no q=)
     jobs: List[Tuple[str, Dict[str, Any]]] = []
 
-    # PoP states
+    # Contracting-office states: SAM's "state" parameter matches the office, not where the work is
     for st in POP_STATES:
-        jobs.append((f"state:{st}", {**base, "state": st}))
+        jobs.append((f"office-state:{st}", {**base, "state": st}))
 
     # NAICS: single-code calls
     for code in NAICS:

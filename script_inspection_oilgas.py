@@ -695,9 +695,8 @@ def home_region_boost(opp: Opportunity) -> Tuple[float, Optional[str]]:
     In-region tiered boost only. NO out-of-region penalty (unlike the WEXMAC and
     USACE/Asia scanners) so global-scope opportunities remain in play.
     """
-    state = opp.pop_state_code.strip().upper() if opp.pop_state_code else (
-        opp.office_state.strip().upper() if opp.office_state else None
-    )
+    # Place of performance only; the contracting office may be in another state.
+    state = opp.pop_state_code.strip().upper() if opp.pop_state_code else None
     if state:
         for boost, states in HOME_REGION_TIERS.items():
             if state in states:
