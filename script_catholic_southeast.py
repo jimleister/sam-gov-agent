@@ -11,6 +11,8 @@ states, plus a full, unfiltered sweep of North Carolina.
 Scope (hard filter — items outside are dropped, not just deprioritized):
 - North Carolina: ANY opportunity with place of performance OR issuing office
   in NC is included — any agency, any domain, any keyword. Full coverage.
+  Only work performed in NC is tagged and boosted as NC. A notice bought by an
+  NC office for work elsewhere is tagged "NC office" and gets no NC boost.
   SDVOSB set-asides within this NC feed are tagged/boosted for visibility,
   but they are not a separate filter — they're already part of "all of NC."
 - Virginia, Georgia, South Carolina, Kentucky, West Virginia, DC: included
@@ -32,8 +34,8 @@ Ranking:
   extra "double-hit" bump so the sweet spot floats to the top.
 
 Candidate discovery:
-- One SAM.gov search job per target state using the API's native
-  place-of-performance "state" parameter (NC, VA, GA, SC, KY, WV, DC).
+- One SAM.gov search job per target state using the API's "state" parameter,
+  which matches the contracting office's state, not where the work is.
 - Plus one unrestricted "global-sweep" job (no state/NAICS/PSC filter) as a
   safety net, since SAM.gov's state field is sometimes empty/inconsistent
   and an office based in one of these states can post a notice whose POP
@@ -500,9 +502,11 @@ def include_by_scope(opp: Opportunity) -> Tuple[bool, str]:
     """
     states_hit = _opp_states(opp)
 
-    if FULL_SWEEP_STATE in states_hit:
-        opp.is_nc = True
+    opp.is_nc = (opp.pop_state_code or "").strip().upper() == FULL_SWEEP_STATE
+    if opp.is_nc:
         return True, "NC — full coverage (all agencies/domains)"
+    if FULL_SWEEP_STATE in states_hit:
+        return True, f"NC contracting office; place of performance: {opp.pop_state_code or opp.pop_country_name or 'not stated'}"
 
     catholic_states_hit = states_hit & set(CATHOLIC_ONLY_STATES)
     if catholic_states_hit:
@@ -545,6 +549,15 @@ def save_state(opportunities: List[Opportunity], path: Path = STATE_FILE) -> Non
 def refresh_saved_notice(api_key: str, old: Opportunity, today: dt.date) -> Tuple[Opportunity, int]:
     refreshed, _, calls = refresh_saved_opportunities(api_key, {old.noticeId: old}, today, sam_search, normalize)
     return refreshed[old.noticeId], calls
+
+
+def region_tag(opp: Opportunity) -> str:
+    """NC means the work is in NC; an NC contracting office is named as such."""
+    if opp.is_nc:
+        return "NC"
+    if (opp.office_state or "").strip().upper() == FULL_SWEEP_STATE:
+        return "NC office"
+    return "Catholic"
 
 
 def add_job_tag(opp: Opportunity, job_tag: str) -> None:
@@ -753,8 +766,8 @@ def get_location_label(opp: Opportunity) -> str:
     elif opp.pop_country_code:
         pieces.append(opp.pop_country_code)
     if not pieces and opp.office_state:
-        pieces.append(f"office {opp.office_state}")
-    return ", ".join(dict.fromkeys(pieces)) if pieces else "Not specified"
+        return f"Place of performance not stated (contracting office: {opp.office_state})"
+    return ", ".join(dict.fromkeys(pieces)) if pieces else "Place of performance not stated"
 
 
 def get_match_summary(opp: Opportunity, max_items: int = 4) -> str:
@@ -800,15 +813,15 @@ def build_email(top: List[Opportunity], shortlist: List[Opportunity], as_of: dt.
         lines.append(f"{i}) {deadline_urgency_flag(opp.responseDeadLine, as_of)} {opp.title}".replace(")  ", ") "))
         lines.append(f"   - Score: {opp.score:.1f} | Feasibility: {opp.feasibility:.2f}")
         tags: List[str] = []
-        if opp.is_nc:
-            tags.append("NC")
+        if region_tag(opp) != "Catholic":
+            tags.append(region_tag(opp))
         if opp.catholic_hits:
             tags.append("Catholic match")
         if opp.ratings.get("setaside_class"):
             tags.append(opp.ratings["setaside_class"])
         lines.append(f"   - Tags: {' | '.join(tags) if tags else '—'}")
         lines.append(f"   - Agency/Office: {opp.fullParentPathName or '—'}")
-        lines.append(f"   - Location: {get_location_label(opp)}")
+        lines.append(f"   - Place of performance: {get_location_label(opp)}")
         lines.append(f"   - Set-aside: {get_setaside_label(opp)}")
         lines.append(f"   - Posted: {opp.postedDate or '—'} | Due: {opp.responseDeadLine or '—'}")
         lines.append(f"   - NAICS: {', '.join(opp.naicsCodes) if opp.naicsCodes else '—'} | PSC: {opp.classificationCode or '—'}")
@@ -822,7 +835,7 @@ def build_email(top: List[Opportunity], shortlist: List[Opportunity], as_of: dt.
     if not shortlist:
         lines.append("No shortlist opportunities found for this run.")
     for opp in shortlist:
-        tag = "NC" if opp.is_nc else "Catholic"
+        tag = region_tag(opp)
         lines.append(
             f"- {deadline_urgency_flag(opp.responseDeadLine, as_of)} [{tag}] {opp.title} | Score {opp.score:.1f} | {get_location_label(opp)} | "
             f"{get_setaside_label(opp)} | Due {opp.responseDeadLine or '—'}"
@@ -840,8 +853,8 @@ def build_html_email(top: List[Opportunity], shortlist: List[Opportunity], as_of
 
     def opportunity_card(i: int, opp: Opportunity) -> str:
         tags: List[str] = []
-        if opp.is_nc:
-            tags.append("NC")
+        if region_tag(opp) != "Catholic":
+            tags.append(region_tag(opp))
         if opp.catholic_hits:
             tags.append("Catholic match")
         if opp.ratings.get("setaside_class"):
@@ -874,7 +887,7 @@ def build_html_email(top: List[Opportunity], shortlist: List[Opportunity], as_of
     shortlist_items = "".join(
         f"""
         <li style="margin-bottom:8px;">
-          <strong>{"[NC] " if opp.is_nc else "[Catholic] "}{esc(opp.title)}</strong><br>
+          <strong>[{region_tag(opp)}] {esc(opp.title)}</strong><br>
           Score {opp.score:.1f} | {esc(get_location_label(opp))} | {esc(get_setaside_label(opp))} | Due {esc(opp.responseDeadLine or '—')}<br>
           <a href="{esc(opp.uiLink)}">Open in SAM.gov</a>
         </li>
@@ -905,7 +918,7 @@ def build_html_email(top: List[Opportunity], shortlist: List[Opportunity], as_of
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">#</th>
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Opportunity</th>
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Agency / Office</th>
-            <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Location</th>
+            <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Place of performance</th>
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Set-aside</th>
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Due</th>
             <th style="text-align:right;padding:8px;border-bottom:2px solid #ccc;">Score</th>
@@ -1096,18 +1109,16 @@ def run(as_of: Optional[dt.datetime] = None) -> int:
     nc_open = {**base, "postedFrom": mmddyyyy(today - dt.timedelta(days=364)),
                "state": FULL_SWEEP_STATE, "rdlfrom": mmddyyyy(today)}
 
-    # Fan-out jobs. One per target state via the API's native place-of-
-    # performance "state" param, plus an unrestricted global sweep as a
-    # safety net (SAM.gov's state field is sometimes empty/inconsistent, and
-    # an office based in one of these states can post a notice whose POP
-    # field doesn't reflect it). The geography/keyword filter downstream
+    # Fan-out jobs. One per target state via the API's "state" param, which
+    # matches the contracting office, plus an unrestricted global sweep that
+    # finds work performed in these states but bought by an office elsewhere. The geography/keyword filter downstream
     # trims aggressively; this stage is purely about not missing candidates.
     state_exists = STATE_FILE.exists()
     jobs: List[Tuple[str, Dict[str, Any]]] = []
     if not state_exists or today.weekday() == 6:  # first run or Sunday reconciliation
-        jobs.append(("state:NC-open-backfill", nc_open))
+        jobs.append(("office-state:NC-open-backfill", nc_open))
     for st in TARGET_STATES:
-        jobs.append((f"state:{st}", {**base, "state": st}))
+        jobs.append((f"office-state:{st}", {**base, "state": st}))
     jobs.append(("global-sweep", dict(base)))
 
     carried = load_state()

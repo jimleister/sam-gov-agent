@@ -71,6 +71,47 @@ class PlaceOfPerformanceTests(unittest.TestCase):
         opp = module.normalize({**FORT_GIBSON, "placeOfPerformance": None})
         self.assertEqual(module.home_region_boost(opp), (0.0, None))
 
+    def test_catholic_report_tags_nc_by_work_location_only(self):
+        module = importlib.import_module("script_catholic_southeast")
+        nc_office = {"city": "FORT BRAGG", "state": "NC"}
+
+        def scoped(**changes):
+            opp = module.normalize({**FORT_GIBSON, **changes})
+            keep, reason = module.include_by_scope(opp)
+            return opp, keep, reason
+
+        opp, keep, reason = scoped(officeAddress=nc_office)
+        self.assertTrue(keep)  # still listed: the NC sweep includes NC offices
+        self.assertFalse(opp.is_nc)
+        self.assertEqual(module.region_tag(opp), "NC office")
+        self.assertIn("place of performance: OK", reason)
+        self.assertTrue(module.get_location_label(opp).startswith("Fort Gibson, OK"))
+
+        in_nc = {"city": {"name": "Dunn"}, "state": {"code": "NC"}, "country": {"code": "USA"}}
+        opp, keep, _ = scoped(placeOfPerformance=in_nc)
+        self.assertTrue(keep and opp.is_nc)
+        self.assertEqual(module.region_tag(opp), "NC")
+
+        opp, keep, _ = scoped(officeAddress=nc_office, placeOfPerformance=None)
+        self.assertTrue(keep)
+        self.assertFalse(opp.is_nc)
+        self.assertFalse(scoped()[1])  # Virginia office, Oklahoma work, no Catholic keyword
+
+    def test_every_report_names_the_office_when_place_is_missing(self):
+        for name in SCANNERS + ("script_usace_asia", "script_inspection_oilgas", "script_catholic_southeast"):
+            module = importlib.import_module(name)
+            with self.subTest(scanner=name):
+                opp = module.normalize({**FORT_GIBSON, "placeOfPerformance": None})
+                self.assertEqual(module.get_location_label(opp),
+                                 "Place of performance not stated (contracting office: VA)")
+
+    def test_e2_team_report_uses_place_of_performance(self):
+        module = importlib.import_module("script_e2_sdvosb")
+        self.assertEqual(module.normalize(FORT_GIBSON)["states"], ["OK"])
+        self.assertEqual(module.normalize(FORT_GIBSON)["location"], "Fort Gibson, OK, USA")
+        self.assertEqual(module.normalize({**FORT_GIBSON, "placeOfPerformance": None})["location"],
+                         "Place of performance not provided")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1045,8 +1045,8 @@ def get_location_label(opp: Opportunity) -> str:
     elif opp.pop_country_code:
         pieces.append(opp.pop_country_code)
     if not pieces and opp.office_state:
-        pieces.append(f"office {opp.office_state}")
-    return ", ".join(dict.fromkeys(pieces)) if pieces else "Not specified"
+        return f"Place of performance not stated (contracting office: {opp.office_state})"
+    return ", ".join(dict.fromkeys(pieces)) if pieces else "Place of performance not stated"
 
 
 def get_match_summary(opp: Opportunity, max_items: int = 4) -> str:
@@ -1105,7 +1105,7 @@ def build_email(top: List[Opportunity], shortlist: List[Opportunity], as_of: dt.
             tags.append("Nepal")
         lines.append(f"   - Tags: {' | '.join(tags) if tags else '—'}")
         lines.append(f"   - Agency/Office: {opp.fullParentPathName or '—'}")
-        lines.append(f"   - Location: {get_location_label(opp)}")
+        lines.append(f"   - Place of performance: {get_location_label(opp)}")
         lines.append(f"   - Set-aside: {get_setaside_label(opp)}")
         lines.append(f"   - Posted: {opp.postedDate or '—'} | Due: {opp.responseDeadLine or '—'}")
         lines.append(f"   - NAICS: {', '.join(opp.naicsCodes) if opp.naicsCodes else '—'} | PSC: {opp.classificationCode or '—'}")
@@ -1203,7 +1203,7 @@ def build_html_email(top: List[Opportunity], shortlist: List[Opportunity], as_of
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">#</th>
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Opportunity</th>
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Agency / Office</th>
-            <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Location</th>
+            <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Place of performance</th>
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Set-aside</th>
             <th style="text-align:left;padding:8px;border-bottom:2px solid #ccc;">Due</th>
             <th style="text-align:right;padding:8px;border-bottom:2px solid #ccc;">Score</th>
@@ -1395,7 +1395,7 @@ def run(as_of: Optional[dt.datetime] = None) -> int:
     # domestic USACE notices; the geography filter downstream trims aggressively.
     jobs: List[Tuple[str, Dict[str, Any]]] = []
     for st in US_STATES_AND_TERRITORIES:
-        jobs.append((f"state:{st}", {**base, "state": st}))
+        jobs.append((f"office-state:{st}", {**base, "state": st}))
     for code in NAICS:
         jobs.append((f"naics:{code}", {**base, "ncode": code}))
     for code in PSCS:
