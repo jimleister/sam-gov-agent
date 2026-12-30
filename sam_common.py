@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 import copy
 import html
+import re
 import sys
 import json
 from dataclasses import asdict
@@ -314,3 +315,71 @@ def add_refresh_warning(text: str, html_body: str, opportunities: list[Any]) -> 
     if not count:
         result = panel + html_body
     return warning + "\n\n" + text, result
+
+
+STATE_NAMES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California", "CO": "Colorado",
+    "CT": "Connecticut", "DE": "Delaware", "DC": "District of Columbia", "FL": "Florida", "GA": "Georgia",
+    "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas",
+    "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts",
+    "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi", "MO": "Missouri", "MT": "Montana",
+    "NE": "Nebraska", "NV": "Nevada", "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico",
+    "NY": "New York", "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma",
+    "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina", "SD": "South Dakota",
+    "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington",
+    "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming", "PR": "Puerto Rico", "GU": "Guam",
+    "VI": "Virgin Islands", "AS": "American Samoa", "MP": "Northern Mariana Islands",
+}
+_STATE_CODES = {name.upper(): code for code, name in STATE_NAMES.items()}
+
+
+def place_of_performance(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Where the work happens, from SAM's structured placeOfPerformance only.
+
+    officeAddress is the contracting office and is never used here: VA cemetery
+    buys, for example, are issued from Virginia for work in every state.
+    """
+    raw = item.get("placeOfPerformance")
+    places = [p for p in (raw if isinstance(raw, list) else [raw]) if isinstance(p, dict)]
+
+    def field(place: Dict[str, Any], key: str) -> Tuple[str, str]:
+        node = place.get(key)
+        if isinstance(node, dict):
+            return str(node.get("code") or "").strip(), str(node.get("name") or "").strip()
+        return "", str(node or "").strip()
+
+    states: list[str] = []
+    labels: list[str] = []
+    for place in places:
+        code, name = field(place, "state")
+        state = (code or _STATE_CODES.get(name.upper(), "") or name).upper()
+        city = field(place, "city")[1]
+        country_code, country_name = field(place, "country")
+        foreign = (country_code or country_name).upper() not in {"", "US", "USA", "UNITED STATES"}
+        if state and not foreign and state not in states:
+            states.append(state)
+        label = ", ".join(x for x in (city, state, (country_name or country_code) if foreign else "") if x)
+        if label and label not in labels:
+            labels.append(label)
+    return {"pop_states": states, "pop_label": "; ".join(labels)}
+
+
+def states_in_text(text: str, codes: Any) -> list[str]:
+    """States named in free text. Bare codes are ignored because "VA" usually means
+    Veterans Affairs; a code counts only in an address, such as "Fort Gibson, OK 74434"."""
+    found = []
+    for code in codes:
+        name = STATE_NAMES.get(code, "")
+        prefix = r"(?<!West )" if code == "VA" else ""
+        if (name and re.search(prefix + r"\b" + re.escape(name) + r"\b", text or "", re.I)) or \
+                re.search(r",\s*" + re.escape(code) + r"\.?\s+\d{5}\b", text or ""):
+            found.append(code)
+    return found
+
+
+def location_label(opp: Any) -> str:
+    """Place of performance for reports. An office state is always named as such."""
+    if opp.pop_label:
+        return opp.pop_label
+    office = f" (contracting office: {opp.office_state})" if opp.office_state else ""
+    return "Place of performance not stated" + office
