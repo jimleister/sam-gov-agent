@@ -192,6 +192,10 @@ def normalize(raw: dict) -> dict:
     def field(p: dict, key: str) -> str:
         v = p.get(key) or ""
         return str(v.get("code") or v.get("name") or "") if isinstance(v, dict) else str(v)
+    def city(p: dict) -> str:
+        # SAM's city code is a census number, so show the name.
+        v = p.get("city") or ""
+        return str(v.get("name") or "") if isinstance(v, dict) else str(v)
     code = raw.get("naicsCode")
     codes = raw.get("naicsCodes") or ([code] if code else [])
     if not isinstance(codes, list):
@@ -215,7 +219,7 @@ def normalize(raw: dict) -> dict:
         "setaside_text": plain(raw.get("typeOfSetAsideDescription") or raw.get("setAside") or ""),
         "active": str(raw.get("active") if raw.get("active") is not None else "unknown").lower(),
         "states": sorted({field(p, "state") for p in pops if field(p, "state")}),
-        "location": "; ".join(", ".join(field(p, k) for k in ["city", "state", "country"] if field(p, k)) for p in pops) or "Place of performance not provided",
+        "location": "; ".join(", ".join(x for x in [city(p), field(p, "state"), field(p, "country")] if x) for p in pops) or "Place of performance not provided",
         "description_url": url_ok(raw.get("description")),
         "description": plain(raw.get("description_text")),
         "description_status": "provided" if raw.get("description_text") else "not fetched",
